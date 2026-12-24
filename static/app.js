@@ -9,7 +9,46 @@ async function loadAlerts(){try{const d=await api('/api/alerts');let a=[...d.pri
 async function loadRecords(){try{const rows=await api('/api/handovers?status='+encodeURIComponent($('#filter').value));$('#records-list').innerHTML=rows.length?rows.map(x=>`<article class="record"><div class="record-main"><div class="record-title"><b>${esc(x.machine)} · ${esc(x.title)}</b><span class="status ${x.status}">${esc(x.status)}</span></div><p>${esc(x.description)}</p><div class="record-meta"><span>${esc(x.shift_name)} shift</span><span>By ${esc(x.reported_by)}</span><span class="severitytext ${x.severity}">${esc(x.severity)} severity</span><span>${new Date(x.created_at).toLocaleString()}</span></div>${x.pending_action?`<div class="pending"><b>Next:</b> ${esc(x.pending_action)}</div>`:''}${x.acknowledged_by?`<small class="muted">Acknowledged by ${esc(x.acknowledged_by)}</small>`:''}</div><div class="record-actions">${x.status==='open'?`<button class="secondary small" onclick="acknowledge(${x.id})">Acknowledge</button>`:''}${x.status!=='resolved'?`<button class="primary small" onclick="resolveIssue(${x.id})">Resolve</button>`:''}</div></article>`).join(''):'<div class="empty">No handovers match this filter.</div>'}catch(e){$('#records-list').innerHTML=`<p class="error">${esc(e.message)}</p>`}}
 async function acknowledge(id){try{await api(`/api/handovers/${id}/acknowledge`,{method:'POST',body:JSON.stringify({by:'Incoming Shift'})});toast('Handover acknowledged');loadAll()}catch(e){toast(e.message)}}
 async function resolveIssue(id){const note=prompt('Resolution note (optional):','Issue inspected and resolved');if(note===null)return;try{await api(`/api/handovers/${id}/resolve`,{method:'POST',body:JSON.stringify({by:'Operator',note})});toast('Issue marked resolved');loadAll()}catch(e){toast(e.message)}}
-function toggleVoice(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){toast('Speech recognition is not supported in this browser. Try Chrome.');return}if(recording){stopVoice();return}recognition=new SR();recognition.lang=$('#voice-lang').value;recognition.interimResults=false;recognition.continuous=false;recognition.onstart=()=>{recording=true;$('#voice-btn').textContent='■ Stop';$('#voice-state').textContent='Listening…'};recognition.onresult=e=>{$('#handover-form').elements.description.value=($('#handover-form').elements.description.value+' '+e.results[0][0].transcript).trim()};recognition.onerror=e=>toast('Voice input: '+e.error);recognition.onend=()=>stopVoice();recognition.start()}
-function stopVoice(){if(recognition){try{recognition.stop()}catch{}recognition=null}recording=false;if($('#voice-btn'))$('#voice-btn').textContent='🎙 Start recording';if($('#voice-state'))$('#voice-state').textContent='Ready'}
+let voiceRetryCount=0, voiceFinalText='';
+function toggleVoice(){
+ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!SR){toast('Speech recognition is not supported here. Please type the report in the description field.');return}
+ if(recording){stopVoice();return}
+ voiceRetryCount=0; voiceFinalText=$('#handover-form').elements.description.value.trim();
+ startRecognitionSession(SR);
+}
+function startRecognitionSession(SR){
+ if(!recording) recording=true;
+ recognition=new SR(); recognition.lang=$('#voice-lang').value;
+ recognition.interimResults=true; recognition.continuous=true; recognition.maxAlternatives=1;
+ recognition.onstart=()=>{$('#voice-btn').textContent='■ Stop recording';$('#voice-state').textContent='Listening… speak after the microphone activates';};
+ recognition.onresult=e=>{
+  let interim='';
+  for(let i=e.resultIndex;i<e.results.length;i++){const phrase=e.results[i][0].transcript.trim();if(e.results[i].isFinal&&phrase){voiceFinalText=(voiceFinalText+' '+phrase).trim();}else{interim=(interim+' '+phrase).trim();}}
+  $('#handover-form').elements.description.value=(voiceFinalText+(interim?' '+interim:'')).trim();
+  $('#voice-state').textContent=interim?'Hearing speech…':'Speech captured';
+ };
+ recognition.onerror=e=>{
+  if(e.error==='no-speech'){voiceRetryCount++;$('#voice-state').textContent='No speech detected — keep speaking';return;}
+  if(e.error==='aborted'&&!recording)return;
+  if(e.error==='network'){toast('Speech service network error. Check internet and try Chrome.');}
+  else if(e.error==='language-not-supported'||e.error==='service-not-allowed'){toast('This browser speech service may not support '+recognition.lang+'. Use Chrome or type the report.');}
+  else if(e.error==='not-allowed'||e.error==='audio-capture'){toast('Microphone unavailable. Check browser and macOS microphone permissions.');}
+  else {toast('Voice input error: '+e.error+'. You can type the report instead.');}
+ };
+ recognition.onend=()=>{
+  if(!recording)return;
+  if(voiceRetryCount>4){recording=false;$('#voice-btn').textContent='🎙 Start recording';$('#voice-state').textContent='Paused — no speech detected. Try again or type your report.';return;}
+  $('#voice-state').textContent='Reconnecting microphone…';
+  setTimeout(()=>{if(recording)startRecognitionSession(SR);},450);
+ };
+ try{recognition.start();}catch(err){recording=false;$('#voice-btn').textContent='🎙 Start recording';$('#voice-state').textContent='Could not start. Please try again.';toast('Could not start speech recognition: '+err.message);}
+}
+function stopVoice(){
+ recording=false;
+ if(recognition){const active=recognition;recognition=null;try{active.stop();}catch{}}
+ if($('#voice-btn'))$('#voice-btn').textContent='🎙 Start recording';
+ if($('#voice-state'))$('#voice-state').textContent='Ready';
+}
 $('#handover-form').addEventListener('submit',async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.target).entries());$('#form-error').textContent='';try{await api('/api/handovers',{method:'POST',body:JSON.stringify(data)});hideForm();toast('Handover saved successfully');$('#filter').value='all';loadAll()}catch(err){$('#form-error').textContent=err.message}});
 $('#today').textContent=new Date().toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',year:'numeric'});api('/api/health').then(()=>$('#health').textContent='API connected').catch(()=>$('#health').textContent='API unavailable');loadAll();setInterval(loadAll,30000);
