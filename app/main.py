@@ -1,0 +1,155 @@
+from __future__ import annotations
+import os, sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = os.getenv("SHIFTBRIDGE_DB", str(ROOT / "shiftbridge.db"))
+
+@contextmanager
+def db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+def init_db():
+    with db() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS handovers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL, title TEXT NOT NULL,
+          description TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium',
+          completed_action TEXT NOT NULL DEFAULT '', pending_action TEXT NOT NULL DEFAULT '',
+          reported_by TEXT NOT NULL DEFAULT 'Operator', shift_name TEXT NOT NULL DEFAULT 'General',
+          status TEXT NOT NULL DEFAULT 'open', acknowledged_by TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_handover_status ON handovers(status);
+        CREATE INDEX IF NOT EXISTS idx_handover_machine ON handovers(machine);
+        """)
+        if c.execute("SELECT COUNT(*) FROM handovers").fetchone()[0] == 0:
+            stamp = now()
+            c.execute("""INSERT INTO handovers(machine,title,description,severity,completed_action,pending_action,reported_by,shift_name,status,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""", ("Press 3","Hydraulic oil leak","Oil leak observed near the hydraulic seal.","high","Area cleaned and seal visually checked.","Replace seal and inspect pressure after restart.","Demo Operator","Night","open",stamp,stamp))
+
+class HandoverIn(BaseModel):
+    machine: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=2, max_length=120)
+    description: str = Field(min_length=3, max_length=2000)
+    severity: str = "medium"
+    completed_action: str = ""
+    pending_action: str = ""
+    reported_by: str = "Operator"
+    shift_name: str = "General"
+
+class ActionIn(BaseModel):
+    by: str = Field(default="Incoming Operator", max_length=80)
+    note: str = Field(default="", max_length=500)
+
+app = FastAPI(title="ShiftBridge API", version="1.0.0", description="Voice-first shift handover and maintenance tracking")
+init_db()
+
+@app.get("/api/health")
+def health():
+    with db() as c:
+        c.execute("SELECT 1")
+    return {"status":"ok","service":"ShiftBridge","database":"connected","time":now()}
+
+@app.get("/api/handovers")
+def list_handovers(status: Optional[str]=Query(default=None), machine: Optional[str]=None, limit: int=Query(default=100, ge=1, le=300)):
+    sql = "SELECT * FROM handovers WHERE 1=1"
+    args = []
+    if status and status != "all":
+        if status not in ("open","acknowledged","resolved"):
+            raise HTTPException(400,"Invalid status filter")
+        sql += " AND status=?"
+        args.append(status)
+    if machine:
+        sql += " AND machine LIKE ?"
+        args.append(f"%{machine}%")
+    sql += ' ORDER BY CASE status WHEN "open" THEN 0 WHEN "acknowledged" THEN 1 ELSE 2 END, updated_at DESC LIMIT ?'
+    args.append(limit)
+    with db() as c:
+        rows = c.execute(sql,args).fetchall()
+    return [dict(r) for r in rows]
+
+@app.post("/api/handovers", status_code=201)
+def create_handover(item: HandoverIn):
+    data = item.model_dump()
+    for key in ("machine","title","description"):
+        data[key] = data[key].strip()
+        if not data[key]:
+            raise HTTPException(422,f"{key} cannot be blank")
+    if data["severity"] not in ("low","medium","high","critical"):
+        raise HTTPException(422,"Invalid severity")
+    stamp = now()
+    with db() as c:
+        cur = c.execute("""INSERT INTO handovers(machine,title,description,severity,completed_action,pending_action,reported_by,shift_name,created_at,updated_at)
+        VALUES(:machine,:title,:description,:severity,:completed_action,:pending_action,:reported_by,:shift_name,:created_at,:updated_at)""", {**data,"created_at":stamp,"updated_at":stamp})
+        row = c.execute("SELECT * FROM handovers WHERE id=?",(cur.lastrowid,)).fetchone()
+    return dict(row)
+
+@app.get("/api/handovers/{handover_id}")
+def get_handover(handover_id: int):
+    with db() as c:
+        row = c.execute("SELECT * FROM handovers WHERE id=?",(handover_id,)).fetchone()
+    if not row:
+        raise HTTPException(404,"Handover not found")
+    return dict(row)
+
+@app.post("/api/handovers/{handover_id}/acknowledge")
+def acknowledge(handover_id: int, action: ActionIn):
+    with db() as c:
+        row = c.execute("SELECT * FROM handovers WHERE id=?",(handover_id,)).fetchone()
+        if not row:
+            raise HTTPException(404,"Handover not found")
+        if row["status"] == "resolved":
+            raise HTTPException(409,"Resolved handovers cannot be acknowledged")
+        c.execute("UPDATE handovers SET status='acknowledged', acknowledged_by=?, updated_at=? WHERE id=?",(action.by.strip() or "Incoming Operator",now(),handover_id))
+        return dict(c.execute("SELECT * FROM handovers WHERE id=?",(handover_id,)).fetchone())
+
+@app.post("/api/handovers/{handover_id}/resolve")
+def resolve(handover_id: int, action: ActionIn):
+    with db() as c:
+        row = c.execute("SELECT * FROM handovers WHERE id=?",(handover_id,)).fetchone()
+        if not row:
+            raise HTTPException(404,"Handover not found")
+        if row["status"] == "resolved":
+            return dict(row)
+        stamp = now()
+        pending = row["pending_action"] + (" | Resolution: " + action.note.strip() if action.note.strip() else "")
+        c.execute("UPDATE handovers SET status='resolved', pending_action=?, updated_at=?, resolved_at=? WHERE id=?",(pending,stamp,stamp,handover_id))
+        return dict(c.execute("SELECT * FROM handovers WHERE id=?",(handover_id,)).fetchone())
+
+@app.get("/api/analytics")
+def analytics():
+    with db() as c:
+        total = c.execute("SELECT COUNT(*) FROM handovers").fetchone()[0]
+        statuses = {r["status"]:r["n"] for r in c.execute("SELECT status,COUNT(*) n FROM handovers GROUP BY status")}
+        severity = {r["severity"]:r["n"] for r in c.execute("SELECT severity,COUNT(*) n FROM handovers WHERE status!='resolved' GROUP BY severity")}
+        machines = [dict(r) for r in c.execute("SELECT machine,COUNT(*) issues,SUM(CASE WHEN status!='resolved' THEN 1 ELSE 0 END) open_issues FROM handovers GROUP BY machine ORDER BY open_issues DESC,issues DESC LIMIT 6")]
+    return {"total":total,"open":statuses.get("open",0),"acknowledged":statuses.get("acknowledged",0),"resolved":statuses.get("resolved",0),"active_by_severity":severity,"machines":machines}
+
+@app.get("/api/alerts")
+def alerts():
+    with db() as c:
+        repeated = c.execute("SELECT machine,COUNT(*) occurrences,MAX(updated_at) last_seen,GROUP_CONCAT(title,'; ') titles FROM handovers WHERE status!='resolved' GROUP BY machine HAVING COUNT(*)>=2 ORDER BY occurrences DESC").fetchall()
+        priority = c.execute("SELECT id,machine,title,severity,status,updated_at FROM handovers WHERE status!='resolved' AND severity IN ('high','critical') ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END,updated_at DESC").fetchall()
+    return {"repeated_faults":[dict(r) for r in repeated],"priority_issues":[dict(r) for r in priority]}
+
+app.mount("/static", StaticFiles(directory=str(ROOT/"static")), name="static")
+@app.get("/")
+def home():
+    return FileResponse(ROOT/"static"/"index.html")
