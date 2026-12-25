@@ -1,5 +1,11 @@
 from __future__ import annotations
 import os, sqlite3
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:
+    psycopg = None
+    dict_row = None
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,12 +17,31 @@ from pydantic import BaseModel, Field
 from app.parse import structure, listen
 
 ROOT = Path(__file__).resolve().parent.parent
+DATABASE_URL = os.getenv("DATABASE_URL")
 DB_PATH = os.getenv("SHIFTBRIDGE_DB", "/tmp/shiftbridge.db" if os.getenv("VERCEL") else str(ROOT / "shiftbridge.db"))
+
+class Database:
+    def __init__(self, connection, postgres=False):
+        self.connection, self.postgres = connection, postgres
+    def execute(self, sql, params=()):
+        if self.postgres:
+            sql = sql.replace("?", "%s")
+        return self.connection.execute(sql, params)
+    def commit(self):
+        self.connection.commit()
+    def close(self):
+        self.connection.close()
 
 @contextmanager
 def db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
+    if DATABASE_URL:
+        if psycopg is None:
+            raise RuntimeError("Install psycopg[binary] to use DATABASE_URL")
+        conn = Database(psycopg.connect(DATABASE_URL, row_factory=dict_row), True)
+    else:
+        raw = sqlite3.connect(DB_PATH)
+        raw.row_factory = sqlite3.Row
+        conn = Database(raw)
     try:
         yield conn
         conn.commit()
@@ -28,19 +53,31 @@ def now():
 
 def init_db():
     with db() as c:
-        c.executescript("""
-        CREATE TABLE IF NOT EXISTS handovers (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL, title TEXT NOT NULL,
-          description TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium',
-          completed_action TEXT NOT NULL DEFAULT '', pending_action TEXT NOT NULL DEFAULT '',
-          reported_by TEXT NOT NULL DEFAULT 'Operator', shift_name TEXT NOT NULL DEFAULT 'General',
-          status TEXT NOT NULL DEFAULT 'open', acknowledged_by TEXT NOT NULL DEFAULT '',
-          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT ''
-        );
-        CREATE INDEX IF NOT EXISTS idx_handover_status ON handovers(status);
-        CREATE INDEX IF NOT EXISTS idx_handover_machine ON handovers(machine);
-        """)
-        if c.execute("SELECT COUNT(*) FROM handovers").fetchone()[0] == 0:
+        if c.postgres:
+            c.execute("""
+            CREATE TABLE IF NOT EXISTS handovers (
+              id BIGSERIAL PRIMARY KEY, machine TEXT NOT NULL, title TEXT NOT NULL,
+              description TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium',
+              completed_action TEXT NOT NULL DEFAULT '', pending_action TEXT NOT NULL DEFAULT '',
+              reported_by TEXT NOT NULL DEFAULT 'Operator', shift_name TEXT NOT NULL DEFAULT 'General',
+              status TEXT NOT NULL DEFAULT 'open', acknowledged_by TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT ''
+            )
+            """)
+        else:
+            c.execute("""
+            CREATE TABLE IF NOT EXISTS handovers (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL, title TEXT NOT NULL,
+              description TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium',
+              completed_action TEXT NOT NULL DEFAULT '', pending_action TEXT NOT NULL DEFAULT '',
+              reported_by TEXT NOT NULL DEFAULT 'Operator', shift_name TEXT NOT NULL DEFAULT 'General',
+              status TEXT NOT NULL DEFAULT 'open', acknowledged_by TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT ''
+            )
+            """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_handover_status ON handovers(status)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_handover_machine ON handovers(machine)")
+        if c.execute("SELECT COUNT(*) AS count FROM handovers").fetchone()["count"] == 0:
             stamp = now()
             c.execute("""INSERT INTO handovers(machine,title,description,severity,completed_action,pending_action,reported_by,shift_name,status,created_at,updated_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?)""", ("Press 3","Hydraulic oil leak","Oil leak observed near the hydraulic seal.","high","Area cleaned and seal visually checked.","Replace seal and inspect pressure after restart.","Demo Operator","Night","open",stamp,stamp))
@@ -93,7 +130,7 @@ def list_handovers(status: Optional[str]=Query(default=None), machine: Optional[
     if machine:
         sql += " AND machine LIKE ?"
         args.append(f"%{machine}%")
-    sql += ' ORDER BY CASE status WHEN "open" THEN 0 WHEN "acknowledged" THEN 1 ELSE 2 END, updated_at DESC LIMIT ?'
+    sql += " ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'acknowledged' THEN 1 ELSE 2 END, updated_at DESC LIMIT ?"
     args.append(limit)
     with db() as c:
         rows = c.execute(sql,args).fetchall()
@@ -111,8 +148,9 @@ def create_handover(item: HandoverIn):
     stamp = now()
     with db() as c:
         cur = c.execute("""INSERT INTO handovers(machine,title,description,severity,completed_action,pending_action,reported_by,shift_name,created_at,updated_at)
-        VALUES(:machine,:title,:description,:severity,:completed_action,:pending_action,:reported_by,:shift_name,:created_at,:updated_at)""", {**data,"created_at":stamp,"updated_at":stamp})
-        row = c.execute("SELECT * FROM handovers WHERE id=?",(cur.lastrowid,)).fetchone()
+        VALUES(:machine,:title,:description,:severity,:completed_action,:pending_action,:reported_by,:shift_name,:created_at,:updated_at) RETURNING id""", {**data,"created_at":stamp,"updated_at":stamp})
+        new_id = cur.fetchone()["id"]
+        row = c.execute("SELECT * FROM handovers WHERE id=?",(new_id,)).fetchone()
     return dict(row)
 
 @app.get("/api/handovers/{handover_id}")
@@ -150,16 +188,17 @@ def resolve(handover_id: int, action: ActionIn):
 @app.get("/api/analytics")
 def analytics():
     with db() as c:
-        total = c.execute("SELECT COUNT(*) FROM handovers").fetchone()[0]
-        statuses = {r["status"]:r["n"] for r in c.execute("SELECT status,COUNT(*) n FROM handovers GROUP BY status")}
-        severity = {r["severity"]:r["n"] for r in c.execute("SELECT severity,COUNT(*) n FROM handovers WHERE status!='resolved' GROUP BY severity")}
+        total = c.execute("SELECT COUNT(*) AS count FROM handovers").fetchone()["count"]
+        statuses = {r["status"]:r["n"] for r in c.execute("SELECT status,COUNT(*) AS n FROM handovers GROUP BY status")}
+        severity = {r["severity"]:r["n"] for r in c.execute("SELECT severity,COUNT(*) AS n FROM handovers WHERE status!='resolved' GROUP BY severity")}
         machines = [dict(r) for r in c.execute("SELECT machine,COUNT(*) issues,SUM(CASE WHEN status!='resolved' THEN 1 ELSE 0 END) open_issues FROM handovers GROUP BY machine ORDER BY open_issues DESC,issues DESC LIMIT 6")]
     return {"total":total,"open":statuses.get("open",0),"acknowledged":statuses.get("acknowledged",0),"resolved":statuses.get("resolved",0),"active_by_severity":severity,"machines":machines}
 
 @app.get("/api/alerts")
 def alerts():
     with db() as c:
-        repeated = c.execute("SELECT machine,COUNT(*) occurrences,MAX(updated_at) last_seen,GROUP_CONCAT(title,'; ') titles FROM handovers WHERE status!='resolved' GROUP BY machine HAVING COUNT(*)>=2 ORDER BY occurrences DESC").fetchall()
+        title_agg = "STRING_AGG(title, '; ')" if c.postgres else "GROUP_CONCAT(title, '; ')"
+        repeated = c.execute(f"SELECT machine,COUNT(*) AS occurrences,MAX(updated_at) AS last_seen,{title_agg} AS titles FROM handovers WHERE status!='resolved' GROUP BY machine HAVING COUNT(*)>=2 ORDER BY occurrences DESC").fetchall()
         priority = c.execute("SELECT id,machine,title,severity,status,updated_at FROM handovers WHERE status!='resolved' AND severity IN ('high','critical') ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END,updated_at DESC").fetchall()
     return {"repeated_faults":[dict(r) for r in repeated],"priority_issues":[dict(r) for r in priority]}
 
