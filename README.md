@@ -229,4 +229,4 @@ No license has been declared yet. All rights are reserved unless a license is ad
 
 ---
 
-Built for the **PITCH 2026** hackathon finale by **The Net Engineers / Baton Labs**.
+Built for the **PITCH 2026** hackathon finale.
