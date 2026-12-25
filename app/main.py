@@ -4,10 +4,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from app.parse import structure, listen
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = os.getenv("SHIFTBRIDGE_DB", str(ROOT / "shiftbridge.db"))
@@ -48,11 +49,11 @@ class HandoverIn(BaseModel):
     machine: str = Field(min_length=1, max_length=80)
     title: str = Field(min_length=2, max_length=120)
     description: str = Field(min_length=3, max_length=2000)
-    severity: str = "medium"
-    completed_action: str = ""
-    pending_action: str = ""
-    reported_by: str = "Operator"
-    shift_name: str = "General"
+    severity: str = Field(default="medium", max_length=10)
+    completed_action: str = Field(default="", max_length=500)
+    pending_action: str = Field(default="", max_length=500)
+    reported_by: str = Field(default="Operator", max_length=80)
+    shift_name: str = Field(default="General", max_length=40)
 
 class ActionIn(BaseModel):
     by: str = Field(default="Incoming Operator", max_length=80)
@@ -148,6 +149,28 @@ def alerts():
         repeated = c.execute("SELECT machine,COUNT(*) occurrences,MAX(updated_at) last_seen,GROUP_CONCAT(title,'; ') titles FROM handovers WHERE status!='resolved' GROUP BY machine HAVING COUNT(*)>=2 ORDER BY occurrences DESC").fetchall()
         priority = c.execute("SELECT id,machine,title,severity,status,updated_at FROM handovers WHERE status!='resolved' AND severity IN ('high','critical') ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END,updated_at DESC").fetchall()
     return {"repeated_faults":[dict(r) for r in repeated],"priority_issues":[dict(r) for r in priority]}
+
+class NoteIn(BaseModel):
+    note: str = Field(min_length=1, max_length=2000)
+
+@app.post("/api/structure")
+def structure_note(item: NoteIn):
+    return structure(item.note)
+
+@app.post("/api/voice")
+def voice(audio: bytes = Body(..., media_type="audio/wav")):
+    if not os.getenv("GEMINI_API_KEY"):
+        raise HTTPException(503, "AI voice needs GEMINI_API_KEY on the server. Use live dictation or type.")
+    if not 1000 < len(audio) <= 4_000_000:
+        raise HTTPException(413, "Recording is empty or too long")
+    try:
+        result = listen(audio)
+    except Exception as e:
+        print("AI voice failed:", e)
+        raise HTTPException(502, "AI could not process the audio. Try again or type.")
+    if not result["transcript"]:
+        raise HTTPException(422, "No clear speech heard. Move closer and try again.")
+    return result
 
 app.mount("/static", StaticFiles(directory=str(ROOT/"static")), name="static")
 @app.get("/")

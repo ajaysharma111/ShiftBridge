@@ -26,3 +26,15 @@ def test_missing_handover():
 
 def test_validation():
     assert client.post("/api/handovers", json={"machine":"","title":"x","description":"y"}).status_code == 422
+
+def test_structure_hindi(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    d = client.post("/api/structure", json={"note": "प्रेस नंबर ३ से तेल लीक हो रहा है"}).json()
+    assert d["machine"] == "Press 3" and d["title"] == "Oil or fluid leak"
+
+def test_voice(monkeypatch):
+    import app.parse
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setattr(app.parse, "gemini", lambda parts: {"transcript": "pump leak", "machine": "Pump", "severity": "High"})
+    r = client.post("/api/voice", content=b"0" * 2000, headers={"Content-Type": "audio/wav"})
+    assert r.status_code == 200 and r.json()["severity"] == "high"
