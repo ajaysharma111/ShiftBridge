@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.parse import structure, listen
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = os.getenv("SHIFTBRIDGE_DB", str(ROOT / "shiftbridge.db"))
+DB_PATH = os.getenv("SHIFTBRIDGE_DB", "/tmp/shiftbridge.db" if os.getenv("VERCEL") else str(ROOT / "shiftbridge.db"))
 
 @contextmanager
 def db():
