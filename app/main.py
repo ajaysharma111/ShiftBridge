@@ -60,6 +60,19 @@ class ActionIn(BaseModel):
     note: str = Field(default="", max_length=500)
 
 app = FastAPI(title="ShiftBridge API", version="1.0.0", description="Voice-first shift handover and maintenance tracking")
+
+@app.middleware("http")
+async def normalize_vercel_path(request, call_next):
+    # Vercel rewrites public routes through /api/index; strip that internal prefix
+    # so FastAPI receives the original path (/, /static/..., /api/...).
+    prefix = "/api/index"
+    path = request.scope.get("path", "")
+    if path == prefix:
+        request.scope["path"] = "/"
+    elif path.startswith(prefix + "/"):
+        request.scope["path"] = path[len(prefix):]
+    return await call_next(request)
+
 init_db()
 
 @app.get("/api/health")
