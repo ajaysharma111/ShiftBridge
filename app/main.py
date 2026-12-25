@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, sqlite3
+import os, sqlite3, re
 try:
     import psycopg
     from psycopg.rows import dict_row
@@ -25,7 +25,10 @@ class Database:
         self.connection, self.postgres = connection, postgres
     def execute(self, sql, params=()):
         if self.postgres:
-            sql = sql.replace("?", "%s")
+            if isinstance(params, dict):
+                sql = re.sub(r":([A-Za-z_][A-Za-z0-9_]*)", r"%(\1)s", sql)
+            else:
+                sql = sql.replace("?", "%s")
         return self.connection.execute(sql, params)
     def commit(self):
         self.connection.commit()
