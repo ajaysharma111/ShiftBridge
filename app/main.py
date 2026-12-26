@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, sqlite3, re
+import os, sqlite3, re, base64
 try:
     import psycopg
     from psycopg.rows import dict_row
@@ -81,11 +81,13 @@ def init_db():
 
         if c.postgres:
             c.execute("ALTER TABLE handovers ADD COLUMN IF NOT EXISTS assigned_to TEXT NOT NULL DEFAULT ''")
+            c.execute("ALTER TABLE handovers ADD COLUMN IF NOT EXISTS photo_data TEXT NOT NULL DEFAULT ''")
         else:
-            try:
-                c.execute("ALTER TABLE handovers ADD COLUMN assigned_to TEXT NOT NULL DEFAULT ''")
-            except Exception:
-                pass
+            for column, definition in [("assigned_to", "TEXT NOT NULL DEFAULT ''"), ("photo_data", "TEXT NOT NULL DEFAULT ''")]:
+                try:
+                    c.execute(f"ALTER TABLE handovers ADD COLUMN {column} {definition}")
+                except Exception:
+                    pass
         if c.postgres:
             c.execute("""CREATE TABLE IF NOT EXISTS notifications (
               id BIGSERIAL PRIMARY KEY, recipient TEXT NOT NULL, handover_id BIGINT,
@@ -116,6 +118,7 @@ class HandoverIn(BaseModel):
     reported_by: str = Field(default="Operator", max_length=80)
     shift_name: str = Field(default="General", max_length=40)
     assigned_to: str = Field(default="", max_length=80)
+    photo_data: str = Field(default="", max_length=950000)
 
 class ActionIn(BaseModel):
     by: str = Field(default="Incoming Operator", max_length=80)
@@ -170,10 +173,20 @@ def create_handover(item: HandoverIn):
             raise HTTPException(422,f"{key} cannot be blank")
     if data["severity"] not in ("low","medium","high","critical"):
         raise HTTPException(422,"Invalid severity")
+    if data["photo_data"]:
+        prefix = "data:image/jpeg;base64,"
+        if not data["photo_data"].startswith(prefix):
+            raise HTTPException(422, "Photo must be a compressed JPEG image")
+        try:
+            image_bytes = base64.b64decode(data["photo_data"][len(prefix):], validate=True)
+        except Exception:
+            raise HTTPException(422, "Invalid photo data")
+        if not image_bytes or len(image_bytes) > 700000:
+            raise HTTPException(413, "Photo must be smaller than 700 KB after compression")
     stamp = now()
     with db() as c:
-        cur = c.execute("""INSERT INTO handovers(machine,title,description,severity,completed_action,pending_action,reported_by,shift_name,assigned_to,created_at,updated_at)
-        VALUES(:machine,:title,:description,:severity,:completed_action,:pending_action,:reported_by,:shift_name,:assigned_to,:created_at,:updated_at) RETURNING id""", {**data,"created_at":stamp,"updated_at":stamp})
+        cur = c.execute("""INSERT INTO handovers(machine,title,description,severity,completed_action,pending_action,reported_by,shift_name,assigned_to,photo_data,created_at,updated_at)
+        VALUES(:machine,:title,:description,:severity,:completed_action,:pending_action,:reported_by,:shift_name,:assigned_to,:photo_data,:created_at,:updated_at) RETURNING id""", {**data,"created_at":stamp,"updated_at":stamp})
         new_id = cur.fetchone()["id"]
         row = c.execute("SELECT * FROM handovers WHERE id=?",(new_id,)).fetchone()
     with db() as c:
