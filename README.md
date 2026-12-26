@@ -2,7 +2,7 @@
 
 **Voice-first shift handover and maintenance tracking for manufacturing teams.**
 
-ShiftBridge helps factory teams capture machine issues at the end of a shift, turn reports into structured handovers, and make unresolved work visible to the incoming team. It is a prototype built with **FastAPI, SQLite, vanilla JavaScript, HTML and CSS**, with optional **Google Gemini** support for AI-assisted note structuring and audio transcription.
+ShiftBridge helps factory teams capture machine issues at the end of a shift, turn reports into structured handovers, and make unresolved work visible to the incoming team. It is a prototype built with **FastAPI, Neon PostgreSQL in deployment (SQLite for local development), vanilla JavaScript, HTML and CSS**, with optional **Google Gemini** support for AI-assisted note structuring and audio transcription.
 
 > **Project status:** Hackathon / MVP prototype. It is not a certified industrial safety system or a production-ready CMMS.
 
@@ -29,7 +29,9 @@ Important machine information can be lost between shifts when handovers rely on 
   - Browser speech recognition, where the browser supports the selected language.
   - AI Record, which captures audio in the browser and sends it to the backend for Gemini processing.
 - **Optional Gemini note structuring** to extract handover fields from typed notes.
-- **SQLite persistence** with a local database file.
+- **Persistent database support:** Neon PostgreSQL when `DATABASE_URL` is configured; SQLite fallback for local development.
+- **Handover search** across machine, issue, description, pending action and reporter.
+- **CSV export** of the currently filtered and searched handover records.
 - **REST API**, request validation, health endpoint and automated tests.
 
 ## Technology
@@ -38,7 +40,7 @@ Important machine information can be lost between shifts when handovers rely on 
 | --- | --- |
 | Frontend | HTML, CSS, vanilla JavaScript |
 | Backend | Python, FastAPI |
-| Database | SQLite |
+| Database | Neon PostgreSQL (deployment via `DATABASE_URL`); SQLite (local fallback) |
 | AI / audio | Google Gemini API (optional; requires an API key) |
 | Browser audio capture | MediaRecorder API |
 | Tests | pytest, FastAPI TestClient / HTTPX |
@@ -125,7 +127,7 @@ Open:
 - Interactive API documentation: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 - Health check: [http://127.0.0.1:8000/api/health](http://127.0.0.1:8000/api/health)
 
-The backend creates `shiftbridge.db` in the project root by default and inserts one sample handover when the database is empty. Set `SHIFTBRIDGE_DB` to use a different database path.
+For local development without `DATABASE_URL`, the backend creates `shiftbridge.db` in the project root by default. Set `SHIFTBRIDGE_DB` to use a different SQLite database path. For deployment, set `DATABASE_URL` to a Neon PostgreSQL connection string.
 
 ## Using voice features
 
@@ -182,7 +184,8 @@ python -m pytest -q
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Enables Gemini note structuring and AI audio processing | Not set |
 | `MODEL` | Gemini model name | `gemini-3.1-flash-lite` |
-| `SHIFTBRIDGE_DB` | SQLite database file path | `shiftbridge.db` in project root |
+| `DATABASE_URL` | PostgreSQL connection string (Neon in deployment) | Not set; SQLite fallback is used |
+| `SHIFTBRIDGE_DB` | SQLite database file path for local development | `shiftbridge.db` in project root |
 
 Without `GEMINI_API_KEY`, typed notes use the built-in keyword/rule-based parser. The AI audio endpoint returns an error because audio processing requires Gemini.
 
