@@ -195,7 +195,9 @@ def acknowledge(handover_id: int, action: ActionIn):
             raise HTTPException(404,"Handover not found")
         if row["status"] == "resolved":
             raise HTTPException(409,"Resolved handovers cannot be acknowledged")
-        c.execute("UPDATE handovers SET status='acknowledged', acknowledged_by=?, updated_at=? WHERE id=?",(action.by.strip() or "Incoming Operator",now(),handover_id))
+        actor = action.by.strip() or "Incoming Operator"
+        c.execute("UPDATE handovers SET status='acknowledged', acknowledged_by=?, updated_at=? WHERE id=?",(actor,now(),handover_id))
+        c.execute("INSERT INTO notifications(recipient,handover_id,kind,message,created_at) VALUES(?,?,?,?,?)", (row["reported_by"], handover_id, "acknowledged", f"{row['machine']} — {row['title']} acknowledged by {actor}", now()))
         return dict(c.execute("SELECT * FROM handovers WHERE id=?",(handover_id,)).fetchone())
 
 @app.post("/api/handovers/{handover_id}/resolve")
@@ -209,6 +211,8 @@ def resolve(handover_id: int, action: ActionIn):
         stamp = now()
         pending = row["pending_action"] + (" | Resolution: " + action.note.strip() if action.note.strip() else "")
         c.execute("UPDATE handovers SET status='resolved', pending_action=?, updated_at=?, resolved_at=? WHERE id=?",(pending,stamp,stamp,handover_id))
+        c.execute("INSERT INTO notifications(recipient,handover_id,kind,message,created_at) VALUES(?,?,?,?,?)", (row["reported_by"], handover_id, "resolved", f"{row['machine']} — {row['title']} marked resolved", now()))
+        c.execute("INSERT INTO notifications(recipient,handover_id,kind,message,created_at) VALUES(?,?,?,?,?)", ("Administrator", handover_id, "resolved", f"Issue resolved: {row['machine']} — {row['title']}", now()))
         return dict(c.execute("SELECT * FROM handovers WHERE id=?",(handover_id,)).fetchone())
 
 
