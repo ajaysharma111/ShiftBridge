@@ -83,11 +83,18 @@ def init_db():
             c.execute("ALTER TABLE handovers ADD COLUMN assigned_to TEXT NOT NULL DEFAULT ''")
         except Exception:
             pass
-        c.execute("""CREATE TABLE IF NOT EXISTS notifications (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, handover_id INTEGER,
-          kind TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL,
-          read_at TEXT NOT NULL DEFAULT ''
-        )""")
+        if c.postgres:
+            c.execute("""CREATE TABLE IF NOT EXISTS notifications (
+              id BIGSERIAL PRIMARY KEY, recipient TEXT NOT NULL, handover_id BIGINT,
+              kind TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL,
+              read_at TEXT NOT NULL DEFAULT ''
+            )""")
+        else:
+            c.execute("""CREATE TABLE IF NOT EXISTS notifications (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, handover_id INTEGER,
+              kind TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL,
+              read_at TEXT NOT NULL DEFAULT ''
+            )""")
         c.execute("CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient, read_at)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_handover_status ON handovers(status)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_handover_machine ON handovers(machine)")
