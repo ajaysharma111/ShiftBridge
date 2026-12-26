@@ -101,6 +101,6 @@ function exportHandovers(){
  if(!visibleHandovers.length){toast('No handovers to export');return}
  const cols=['id','machine','title','description','severity','status','completed_action','pending_action','reported_by','shift_name','acknowledged_by','created_at','updated_at','resolved_at'];
  const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
- const csv=[cols.map(quote).join(','),...visibleHandovers.map(row=>cols.map(k=>quote(row[k])).join(','))].join('\\r\\n');
- const blob=new Blob(['\\uFEFF',csv],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='shiftbridge-handovers-'+new Date().toISOString().slice(0,10)+'.csv';document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);toast('CSV export downloaded');
+ const csv=[cols.map(quote).join(','),...visibleHandovers.map(row=>cols.map(k=>quote(row[k])).join(','))].join('\r\n');
+ const blob=new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='shiftbridge-handovers-'+new Date().toISOString().slice(0,10)+'.csv';document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);toast('CSV export downloaded');
 }
