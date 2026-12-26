@@ -63,7 +63,7 @@ def init_db():
               description TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium',
               completed_action TEXT NOT NULL DEFAULT '', pending_action TEXT NOT NULL DEFAULT '',
               reported_by TEXT NOT NULL DEFAULT 'Operator', shift_name TEXT NOT NULL DEFAULT 'General',
-              status TEXT NOT NULL DEFAULT 'open', acknowledged_by TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL DEFAULT 'open', acknowledged_by TEXT NOT NULL DEFAULT '', assigned_to TEXT NOT NULL DEFAULT '',
               created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT ''
             )
             """)
@@ -78,6 +78,17 @@ def init_db():
               created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT ''
             )
             """)
+
+        try:
+            c.execute("ALTER TABLE handovers ADD COLUMN assigned_to TEXT NOT NULL DEFAULT ''")
+        except Exception:
+            pass
+        c.execute("""CREATE TABLE IF NOT EXISTS notifications (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, handover_id INTEGER,
+          kind TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL,
+          read_at TEXT NOT NULL DEFAULT ''
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient, read_at)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_handover_status ON handovers(status)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_handover_machine ON handovers(machine)")
         if c.execute("SELECT COUNT(*) AS count FROM handovers").fetchone()["count"] == 0:
@@ -94,6 +105,7 @@ class HandoverIn(BaseModel):
     pending_action: str = Field(default="", max_length=500)
     reported_by: str = Field(default="Operator", max_length=80)
     shift_name: str = Field(default="General", max_length=40)
+    assigned_to: str = Field(default="", max_length=80)
 
 class ActionIn(BaseModel):
     by: str = Field(default="Incoming Operator", max_length=80)
@@ -150,10 +162,14 @@ def create_handover(item: HandoverIn):
         raise HTTPException(422,"Invalid severity")
     stamp = now()
     with db() as c:
-        cur = c.execute("""INSERT INTO handovers(machine,title,description,severity,completed_action,pending_action,reported_by,shift_name,created_at,updated_at)
-        VALUES(:machine,:title,:description,:severity,:completed_action,:pending_action,:reported_by,:shift_name,:created_at,:updated_at) RETURNING id""", {**data,"created_at":stamp,"updated_at":stamp})
+        cur = c.execute("""INSERT INTO handovers(machine,title,description,severity,completed_action,pending_action,reported_by,shift_name,assigned_to,created_at,updated_at)
+        VALUES(:machine,:title,:description,:severity,:completed_action,:pending_action,:reported_by,:shift_name,:assigned_to,:created_at,:updated_at) RETURNING id""", {**data,"created_at":stamp,"updated_at":stamp})
         new_id = cur.fetchone()["id"]
         row = c.execute("SELECT * FROM handovers WHERE id=?",(new_id,)).fetchone()
+    with db() as c:
+        c.execute("INSERT INTO notifications(recipient,handover_id,kind,message,created_at) VALUES(?,?,?,?,?)", ("Administrator", new_id, "new_issue", f"New issue: {data['machine']} — {data['title']}", now()))
+        if data.get("assigned_to"):
+            c.execute("INSERT INTO notifications(recipient,handover_id,kind,message,created_at) VALUES(?,?,?,?,?)", (data["assigned_to"], new_id, "assigned", f"Assigned: {data['machine']} — {data['title']}", now()))
     return dict(row)
 
 @app.get("/api/handovers/{handover_id}")
@@ -187,6 +203,33 @@ def resolve(handover_id: int, action: ActionIn):
         pending = row["pending_action"] + (" | Resolution: " + action.note.strip() if action.note.strip() else "")
         c.execute("UPDATE handovers SET status='resolved', pending_action=?, updated_at=?, resolved_at=? WHERE id=?",(pending,stamp,stamp,handover_id))
         return dict(c.execute("SELECT * FROM handovers WHERE id=?",(handover_id,)).fetchone())
+
+
+@app.get("/api/notifications")
+def list_notifications(recipient: str = Query(min_length=1, max_length=80)):
+    cutoff = datetime.now(timezone.utc).timestamp() - 86400
+    with db() as c:
+        open_rows = c.execute("SELECT id,machine,title,created_at FROM handovers WHERE status='open'").fetchall()
+        for row in open_rows:
+            try:
+                created = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).timestamp()
+            except Exception:
+                continue
+            if created <= cutoff:
+                exists = c.execute("SELECT id FROM notifications WHERE recipient=? AND handover_id=? AND kind='overdue_24h' LIMIT 1", ("Administrator", row["id"])).fetchone()
+                if not exists:
+                    c.execute("INSERT INTO notifications(recipient,handover_id,kind,message,created_at) VALUES(?,?,?,?,?)", ("Administrator", row["id"], "overdue_24h", f"Over 24 hours without acknowledgement: {row['machine']} — {row['title']}", now()))
+        rows = c.execute("SELECT * FROM notifications WHERE recipient=? ORDER BY created_at DESC LIMIT 50", (recipient,)).fetchall()
+    return [dict(r) for r in rows]
+
+@app.post("/api/notifications/{notification_id}/read")
+def mark_notification_read(notification_id: int):
+    with db() as c:
+        row = c.execute("SELECT id FROM notifications WHERE id=?", (notification_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Notification not found")
+        c.execute("UPDATE notifications SET read_at=? WHERE id=?", (now(), notification_id))
+    return {"status":"read", "id":notification_id}
 
 @app.get("/api/analytics")
 def analytics():
