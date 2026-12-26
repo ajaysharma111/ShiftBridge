@@ -162,7 +162,11 @@ def list_handovers(status: Optional[str]=Query(default=None), machine: Optional[
     args.append(limit)
     with db() as c:
         rows = c.execute(sql,args).fetchall()
-    return [dict(r) for r in rows]
+    result = [dict(r) for r in rows]
+    for row in result:
+        row["has_photo"] = bool(row.get("photo_data"))
+        row.pop("photo_data", None)
+    return result
 
 @app.post("/api/handovers", status_code=201)
 def create_handover(item: HandoverIn):
@@ -202,6 +206,19 @@ def get_handover(handover_id: int):
     if not row:
         raise HTTPException(404,"Handover not found")
     return dict(row)
+
+@app.get("/api/handovers/{handover_id}/photo")
+def get_handover_photo(handover_id: int):
+    from fastapi.responses import Response
+    with db() as c:
+        row = c.execute("SELECT photo_data FROM handovers WHERE id=?", (handover_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Handover not found")
+    data = row["photo_data"] or ""
+    prefix = "data:image/jpeg;base64,"
+    if not data.startswith(prefix):
+        raise HTTPException(404, "No photo evidence attached")
+    return Response(content=base64.b64decode(data[len(prefix):]), media_type="image/jpeg", headers={"Cache-Control":"public, max-age=3600"})
 
 @app.post("/api/handovers/{handover_id}/acknowledge")
 def acknowledge(handover_id: int, action: ActionIn):
