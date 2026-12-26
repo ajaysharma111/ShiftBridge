@@ -233,3 +233,15 @@ No license has been declared yet. All rights are reserved unless a license is ad
 ---
 
 Built for the **PITCH 2026** hackathon finale.
+
+
+## Assignment and in-app notifications (prototype)
+
+- New handovers can include an assigned technician name.
+- The Administrator inbox receives new-issue and resolution notifications.
+- The assigned technician inbox receives an assignment notification.
+- The reporter inbox receives acknowledgement and resolution updates.
+- The Administrator inbox receives a one-time escalation notification when an issue remains open for more than 24 hours.
+- Use the demo inbox selector to view Administrator, Technician, or Operator notifications. The assigned technician name must match the selected inbox name.
+
+Prototype limitations: the inbox selector is a demonstration identity switch, not authentication or role-based access control. Notifications are in-app only; no email, SMS, browser push, or background scheduler is configured. The 24-hour escalation is evaluated when the notifications endpoint is polled, so it is not guaranteed to fire while nobody is using the application. Add authenticated accounts, a scheduled worker, and a delivery provider before production deployment.
