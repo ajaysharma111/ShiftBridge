@@ -79,10 +79,13 @@ def init_db():
             )
             """)
 
-        try:
-            c.execute("ALTER TABLE handovers ADD COLUMN assigned_to TEXT NOT NULL DEFAULT ''")
-        except Exception:
-            pass
+        if c.postgres:
+            c.execute("ALTER TABLE handovers ADD COLUMN IF NOT EXISTS assigned_to TEXT NOT NULL DEFAULT ''")
+        else:
+            try:
+                c.execute("ALTER TABLE handovers ADD COLUMN assigned_to TEXT NOT NULL DEFAULT ''")
+            except Exception:
+                pass
         if c.postgres:
             c.execute("""CREATE TABLE IF NOT EXISTS notifications (
               id BIGSERIAL PRIMARY KEY, recipient TEXT NOT NULL, handover_id BIGINT,
