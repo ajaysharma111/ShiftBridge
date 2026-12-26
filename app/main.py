@@ -177,6 +177,8 @@ def create_handover(item: HandoverIn):
             raise HTTPException(422,f"{key} cannot be blank")
     if data["severity"] not in ("low","medium","high","critical"):
         raise HTTPException(422,"Invalid severity")
+    if not data["photo_data"]:
+        raise HTTPException(422, "Photo evidence is required for every handover")
     if data["photo_data"]:
         prefix = "data:image/jpeg;base64,"
         if not data["photo_data"].startswith(prefix):
