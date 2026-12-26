@@ -18,3 +18,9 @@ select{color-scheme:dark;color:#eef4ff;background-color:#0d1527}
 select option{color:#eef4ff;background-color:#111a2d}
 .filters select{color:#eef4ff!important;background:#111a2d!important;border:1px solid #3a4b68!important;min-height:38px;opacity:1}
 .filters select:focus{outline:2px solid #ffb266;outline-offset:2px}
+
+/* Handover search and export toolbar */
+.filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.filters input[type="search"]{width:min(230px,42vw);min-width:150px;background:#0d1527;color:#eef4ff;border:1px solid #3a4b68}
+.filters input::placeholder{color:#91a2bd}
+@media(max-width:560px){.filters{width:100%}.filters input[type="search"]{flex:1;width:100%;min-width:120px}}
